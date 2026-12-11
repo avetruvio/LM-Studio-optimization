@@ -94,9 +94,40 @@ $models = $modelsResp.data |
 
 $results = @()
 $bestPrimary = $null
+$skipModels = @{}
 $needsUnload = $true
 
+# 2. Check for past test results
+if ((Test-Path $jsonPath) -or (Test-Path $csvPath)) {
+  $ans = (Read-Host "Found previous calibration results on Desktop. Keep PASS results and retry only failed/new models? (Y/N)").Trim().ToUpper()
+  if ($ans -eq "Y" -or $ans -eq "YES") {
+    $prev = @()
+    if (Test-Path $jsonPath) {
+      $raw = Get-Content -Path $jsonPath -Raw | ConvertFrom-Json
+      if ($raw) { $prev = @($raw) }
+    } elseif (Test-Path $csvPath) {
+      $prev = @(Import-Csv -Path $csvPath)
+    }
+    foreach ($row in $prev) {
+      if ($row.Status -eq "PASS" -and $row.Model) {
+        $results += $row
+        $skipModels[$row.Model] = $row
+        if ($row.Model -eq $PrimaryModel) { $bestPrimary = $row }
+      }
+    }
+    Write-Host "Keeping $($skipModels.Count) passing model(s); retrying failed/untested models." -ForegroundColor Cyan
+  } else {
+    Remove-Item -Path $csvPath, $jsonPath -Force -ErrorAction SilentlyContinue
+    Write-Host "Removed previous calibration files. Starting fresh." -ForegroundColor Yellow
+  }
+}
+
 foreach ($m in $models) {
+  if ($skipModels.ContainsKey($m)) {
+    $cached = $skipModels[$m]
+    Write-Host "SKIP (PASS): $m -> gpu=$($cached.GPU), ctx=$($cached.Context), speed=$($cached.TokPerS) tok/s" -ForegroundColor DarkCyan
+    continue
+  }
   $estGb = Get-EstimatedModelGb $m
   $placement = if ($estGb -le 10.0) { "5070 only" } elseif ($estGb -le ($totalVramGb - 1.5)) { "60/40 split" } else { "Split + RAM spill" }
   $maxSensibleGpu = if ($estGb -gt 0) { [math]::Min(1.0, ($totalVramGb * 0.92) / $estGb) } else { 1.0 }
